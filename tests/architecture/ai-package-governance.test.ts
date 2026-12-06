@@ -1,0 +1,163 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = process.cwd();
+const AI_ROOT = join(ROOT, "packages", "ai");
+
+type PackageStatus = "stable" | "foundation" | "wip" | "deprecated";
+
+const ALLOWED_SURFACES = ["model-runtime", "provider-metadata", "tool-protocol"] as const;
+
+interface PackageJson {
+  name?: string;
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  nebutra?: {
+    featureId?: string;
+    status?: PackageStatus;
+    productionReady?: boolean;
+    gaps?: string[];
+    surface?: string;
+  };
+}
+
+function readPackageJson(packageDir: string): PackageJson {
+  return JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as PackageJson;
+}
+
+function discoverAiPackages(): Array<{ dir: string; manifest: PackageJson }> {
+  const trackedPackageJsonPaths = execFileSync(
+    "git",
+    ["ls-files", "--cached", "packages/ai/*/package.json"],
+    { cwd: ROOT, encoding: "utf8" },
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+
+  return trackedPackageJsonPaths
+    .map((path) => join(ROOT, dirname(path)))
+    .filter((dir) => existsSync(join(dir, "package.json")))
+    .map((dir) => ({ dir, manifest: readPackageJson(dir) }))
+    .filter(({ manifest }) => manifest.name?.startsWith("@nebutra/"));
+}
+
+function collectProductionSourceFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectProductionSourceFiles(path));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+    if (/\.(test|spec)\.(ts|tsx)$/.test(entry.name)) continue;
+    if (entry.name.endsWith(".d.ts")) continue;
+    files.push(path);
+  }
+
+  return files;
+}
+
+describe("AI package architecture governance", () => {
+  const packages = discoverAiPackages();
+  const byName = new Map(packages.map((entry) => [entry.manifest.name, entry]));
+
+  it("has a package-wide AGENTS contract that names the canonical runtime and gateway boundaries", () => {
+    const agentsPath = join(AI_ROOT, "AGENTS.md");
+    expect(existsSync(agentsPath)).toBe(true);
+
+    const contract = readFileSync(agentsPath, "utf8");
+    expect(contract).toContain("@nebutra/agents");
+    expect(contract).toContain("canonical model-execution runtime");
+    expect(contract).toContain("@nebutra/ai-providers");
+    expect(contract).toContain("metadata only");
+    expect(contract).toContain("@nebutra/mcp");
+    expect(contract).toContain("packages/ai/PACKAGE_MAP.md");
+    expect(contract).toContain("Consolidation Rules");
+  });
+
+  it("keeps packages/ai scoped strictly to the minimal generic AI base", () => {
+    const names = [...byName.keys()].sort();
+    expect(names).toEqual(["@nebutra/agents", "@nebutra/ai-providers", "@nebutra/mcp"]);
+  });
+
+  it("requires every AI package to declare a unique featureId and governed surface", () => {
+    const featureOwners = new Map<string, string>();
+    const violations: string[] = [];
+
+    for (const { manifest } of packages) {
+      if (!manifest.name) continue;
+      const featureId = manifest.nebutra?.featureId;
+      const surface = manifest.nebutra?.surface;
+      if (!featureId) {
+        violations.push(`${manifest.name}: missing nebutra.featureId`);
+      } else if (featureOwners.has(featureId)) {
+        violations.push(`${manifest.name}: duplicate featureId ${featureId}`);
+      } else {
+        featureOwners.set(featureId, manifest.name);
+      }
+
+      if (!surface) {
+        violations.push(`${manifest.name}: missing nebutra.surface`);
+      } else if (!ALLOWED_SURFACES.includes(surface as (typeof ALLOWED_SURFACES)[number])) {
+        violations.push(`${manifest.name}: invalid nebutra.surface ${surface}`);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps the human package map aligned with package manifests", () => {
+    const packageMap = readFileSync(join(AI_ROOT, "PACKAGE_MAP.md"), "utf8");
+    const missing = packages
+      .map(({ manifest }) => manifest.name)
+      .filter((name): name is string => Boolean(name))
+      .filter((name) => !packageMap.includes(`\`${name}\``));
+
+    for (const surface of ALLOWED_SURFACES) {
+      expect(packageMap, `missing surface ${surface}`).toContain(`\`${surface}\``);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("keeps AI SDK provider execution canonical in @nebutra/agents", () => {
+    const agents = byName.get("@nebutra/agents")?.manifest;
+    expect(agents?.dependencies?.ai ?? agents?.peerDependencies?.ai).toBeDefined();
+    expect(agents?.dependencies?.["@ai-sdk/openai"]).toBeDefined();
+
+    const aiProviders = byName.get("@nebutra/ai-providers")?.manifest;
+    const aiProviderRuntimeDeps = {
+      ...aiProviders?.dependencies,
+      ...aiProviders?.peerDependencies,
+    };
+    expect(aiProviderRuntimeDeps.ai).toBeUndefined();
+    expect(aiProviderRuntimeDeps["@ai-sdk/openai"]).toBeUndefined();
+  });
+
+  it("keeps debug JSONL file IO out of AI package source", () => {
+    const violations: string[] = [];
+
+    for (const { dir, manifest } of packages) {
+      for (const file of collectProductionSourceFiles(join(dir, "src"))) {
+        const source = readFileSync(file, "utf8");
+        const relative = file.replace(`${ROOT}/`, "");
+        if (/function\s+(debugPath|appendDebug|readDebug)\b/.test(source)) {
+          violations.push(`${manifest.name}: ${relative}: local debug helper function`);
+        }
+        if (/join\(\s*process\.cwd\(\)\s*,\s*["']\.nebutra["']\s*,\s*["']debug["']/.test(source)) {
+          violations.push(`${manifest.name}: ${relative}: local .nebutra/debug path`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+});
