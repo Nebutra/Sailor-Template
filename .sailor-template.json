@@ -1,0 +1,10 @@
+{
+  "type": "sailor-template-mirror",
+  "sourceRepo": "Nebutra/Nebutra-Sailor",
+  "sailorVersion": "5.0.0",
+  "sailorVersionConverged": true,
+  "syncedAt": "2026-12-07T02:05:43.621Z",
+  "license": "Apache-2.0",
+  "readonly": true,
+  "note": "PRs to this repo are closed. Open PRs against Nebutra/Nebutra-Sailor."
+}
