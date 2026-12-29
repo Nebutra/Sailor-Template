@@ -1,0 +1,36 @@
+ecs_host: "106.15.4.31"
+# Landing and primary Nebutra surfaces run on Xiaojiyun behind Cloudflare Tunnel
+# (`nebutra-xiaojiyun`). Optional CNAME rendering can set `DNS_LANDING_CNAME`.
+mail:
+  provider: aliyun
+  records:
+    mail: "qiye.aliyun.com"
+    imap: "imap.qiye.aliyun.com"
+    pop3: "pop.qiye.aliyun.com"
+    smtp: "smtp.qiye.aliyun.com"
+# Shanghai ECS is China-forward / rollback only.
+# status/open: landing host aliases on the same origin — open.nebutra.com
+# rewrites `/` to `/open`, status.nebutra.com to `/status`. Console stays on
+# app `/settings/developers`. Do not add an ECS A or a second project.
+ecs_surfaces: []
+proxy:
+  proxied:
+    [
+      "@",
+      www,
+      app,
+      auth,
+      api,
+      sso,
+      router,
+      forge,
+      design,
+      status,
+      open,
+      admin,
+      mail,
+      imap,
+      pop3,
+      smtp,
+    ]
+  dns_only: [docs]
